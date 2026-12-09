@@ -7,22 +7,22 @@
 ## 1. 架构总览
 
 ```
-策略 / EMS                           Project1 行情
+策略 / EMS                           market_data_feed 行情
    │ 父单                              │ MarketSnapshot
    ▼                                   ▼
 ┌──────────────────────────────────────────────────────────────┐
-│ EMS：TWAP / VWAP / POV / 冰山单                               │
-│   ├─ 子单只通过 Oms::submit 下发，不直接碰网关                  │
-│   └─ EmsStore：POSIX 共享内存，重启恢复父单进度                 │
+│ EMS：TWAP / VWAP / POV / 冰山单                                │
+│   ├─ 子单只通过 Oms::submit 下发，不直接碰网关                    │
+│   └─ EmsStore：POSIX 共享内存，重启恢复父单进度                   │
 ├──────────────────────────────────────────────────────────────┤
-│ RiskEngine：事前风控（OMS 写线程内联）                          │
-│   资金/持仓/价格/频率/撤单率/自成交/组合敞口/单日亏损             │
+│ RiskEngine：事前风控（OMS 写线程内联）                           │
+│   资金/持仓/价格/频率/撤单率/自成交/组合敞口/单日亏损               │
 ├──────────────────────────────────────────────────────────────┤
-│ OMS：单写者状态机                                               │
-│   订单 / 资金 / 持仓 / 预留 / 幂等 / 命令日志 / 快照恢复          │
+│ OMS：单写者状态机                                              │
+│   订单 / 资金 / 持仓 / 预留 / 幂等 / 命令日志 / 快照恢复           │
 ├──────────────────────────────────────────────────────────────┤
-│ TradeGateway                                                    │
-│   Simulated / QuickFIX 4.4 / OpenCTP TTS / Project3 撮合        │
+│ TradeGateway                                                 │
+│   Simulated / QuickFIX 4.4 / OpenCTP TTS / Project3 撮合      │
 └──────────────────────────────────────────────────────────────┘
            │ ExecutionReport / BrokerSnapshot
            ▼
@@ -116,7 +116,7 @@
 | `apps/benchmark.cpp` | 风控 P50/P99/P999、Memory/Buffered/Sync 三种 OMS 落盘模式的命令到确认延迟 |
 | `apps/fix_benchmark.cpp` | 本地 QuickFIX 会话报单延迟与重复外发检查 |
 | `apps/scenario.cpp` | 端到端场景：下单、成交、撤单、风控拒绝、恢复、对账 |
-| `apps/market_view.cpp` / `apps/market_consumer.cpp` | Project1 行情 mmap journal 的只读视图与消费入口 |
+| `apps/market_view.cpp` / `apps/market_consumer.cpp` | market_data_feed 行情 mmap journal 的只读视图与消费入口 |
 | `apps/openctp_live.cpp` | OpenCTP TTS 实盘/模拟接入与只读核对 |
 | `tests/*.cpp` | 15 个 CTest：状态机、风控、EMS、EMS 恢复、事中监控、对账、账户级风控、主备、规则热更新、行情、日志、恢复、随机模型、场景、FIX |
 | `evidence/` | 基准、CTest、ASan/UBSan/TSan、OpenCTP 联调日志；发布时可裁剪 |
@@ -150,7 +150,7 @@ ctest --test-dir build/release --output-on-failure
 | `OMS_BUILD_OPENCTP` | OFF | OpenCTP TTS 网关；要求 `${OMS_REFERENCE_ROOT}/lib/openctp` 与行情适配依赖 |
 | `OMS_BUILD_PROJECT3` | OFF | Project3 确定性撮合网关；要求 `../project3_matching_backtest` |
 | `OMS_SANITIZER` | 空 | `address` / `undefined` / `thread` |
-| `OMS_MD_ROOT` | `../market_data_feed` | Project1 行情根目录，用于 `oms_market` 与行情测试 |
+| `OMS_MD_ROOT` | `../market_data_feed` | market_data_feed 行情根目录，用于 `oms_market` 与行情测试 |
 | `OMS_REFERENCE_ROOT` | `../..` | QuickFIX / OpenCTP 等外部参考源码根目录 |
 
 Sanitizer 示例：

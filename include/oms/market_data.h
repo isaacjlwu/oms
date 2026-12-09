@@ -88,7 +88,7 @@ struct MarketDataResult {
   bool ok() const { return status == MarketDataStatus::Ok; }
 };
 
-// Consumes the global ordered normalized stream written by project 1, applies
+// Consumes the global ordered normalized stream written by market_data_feed, applies
 // each event to an L2 order book and three K-line aggregators, and publishes a
 // per-(source, instrument) mmap state file for read-only tools.
 class MarketDataEngine {

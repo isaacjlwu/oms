@@ -16,7 +16,7 @@ set(OMS_SANITIZER "" CACHE STRING "Sanitizer: address, undefined, or thread")
 set(OMS_REFERENCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." CACHE PATH "quant-resume-prep reference root")
 set(OMS_PROJECT3_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../project3_matching_backtest" CACHE PATH "Project 3 root")
 set(OMS_MD_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../market_data_feed" CACHE PATH
-    "Project 1 market-data root for the shared mmap journal and book/aggregate code")
+    "market_data_feed market-data root for the shared mmap journal and book/aggregate code")
 
 find_package(Threads REQUIRED)
 enable_testing()
@@ -163,10 +163,10 @@ if(OMS_BUILD_OPENCTP)
   oms_test(openctp_gateway_tests tests/openctp_gateway_tests.cpp oms_openctp)
   quantcore_openctp_stage_runtime(openctp_gateway_tests OpenCTP::TTSTrader)
 
-  # Reuse project 1's verified market adapter without modifying project 1 or WonderTrader.
+  # Reuse market_data_feed's verified market adapter without modifying market_data_feed or WonderTrader.
   set(OMS_WT_ROOT "${OMS_REFERENCE_ROOT}/project/wondertrader/src")
   set(OMS_MD_BOOST_ROOT "${OMS_MD_ROOT}/build/deps/sysroot/usr" CACHE PATH
-      "Boost prefix for the read-only project 1 market adapter")
+      "Boost prefix for the read-only market_data_feed market adapter")
   set(OMS_CTP_V4_INCLUDE
       "${OMS_REFERENCE_ROOT}/lib/ctp/futures/v6.7.13_20260225/mduserapi/se_linux64")
   add_library(oms_md_openctp_wt STATIC
