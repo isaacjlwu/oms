@@ -35,7 +35,7 @@
 所有构建和测试均从仓库根目录通过 `./shifu` 执行。以下命令中的 `P` 指向项目二目录：
 
 ```bash
-P=/media/isaac/DATA/quant/study/kungfu/quant-resume-prep/consume_project/project2_oms_risk
+P=<path-to-oms-repo>
 set -o pipefail
 
 ./shifu exec cmake -S "$P" -B "$P/build/release" -DCMAKE_BUILD_TYPE=Release
@@ -255,12 +255,12 @@ TTS 6.7.11 使用匹配的两参数 Trader 工厂、前置连接、认证、登�
 ```bash
 # 仅登录与结算确认，不报单
 ./shifu exec "$P/build/release/openctp_live" \
-  "$P/../../lib/config/openctp_tts724_trader.local.ini" \
+  "<local-openctp-trader.ini>" \
   --flow "$P/build/release/runtime/openctp-login-flow"
 
 # 用户明确授权的一笔模拟报撤单
 ./shifu exec "$P/build/release/openctp_live" \
-  "$P/../../lib/config/openctp_tts724_trader.local.ini" \
+  "<local-openctp-trader.ini>" \
   --flow "$P/build/release/runtime/openctp-order-flow" \
   --order --instrument rb2705 --exchange SHFE --price 2856 --quantity 1
 ```
@@ -325,7 +325,7 @@ T0→T1 包含本地同步风控、Sync fsync、请求发送、公网传输和�
 
 ```bash
 ./shifu exec "$P/build/release/openctp_live" \
-  "$P/../../lib/config/openctp_tts724_trader.local.ini" \
+  "<local-openctp-trader.ini>" \
   --flow "$P/build/release/runtime/openctp-counterparty-flow" \
   --order --counterparty --instrument rb2705 --exchange SHFE \
   --price 10000 --quantity 1
