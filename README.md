@@ -22,7 +22,7 @@
 │   订单 / 资金 / 持仓 / 预留 / 幂等 / 命令日志 / 快照恢复           │
 ├──────────────────────────────────────────────────────────────┤
 │ TradeGateway                                                 │
-│   Simulated / QuickFIX 4.4 / OpenCTP TTS / Project3 撮合      │
+│ Simulated / QuickFIX 4.4 / OpenCTP TTS / matching_engine 撮合│
 └──────────────────────────────────────────────────────────────┘
            │ ExecutionReport / BrokerSnapshot
            ▼
@@ -78,7 +78,7 @@
 | `include/oms/market_data.h` | 行情快照 `MarketSnapshot`、行情消费与只读视图 |
 | `include/oms/journal.h` | 命令/回报日志、快照读写、恢复与回放接口 |
 | `include/oms/gateway.h` | `TradeGateway` 契约与确定性模拟网关 |
-| `CMakeLists.txt` | `oms_core`、`oms_market`、可选 `oms_fix` / `oms_openctp` / `oms_project3`、应用与测试 |
+| `CMakeLists.txt` | `oms_core`、`oms_market`、可选 `oms_fix` / `oms_openctp` / `oms_matching_engine`、应用与测试 |
 
 ### 2.2 执行与状态 `include/oms`, `src`
 
@@ -90,7 +90,7 @@
 | `gateway.h` / `src/gateway.cpp` | 网关接口与 `SimulatedGateway`：可注入成交、拒单、撤单、查询失败与主备场景 |
 | `fix_gateway.h` / `src/fix_gateway.cpp` | QuickFIX 4.4 会话、报单/撤单、执行报告映射、序号与 PossDup 处理 |
 | `openctp_gateway.h` / `src/openctp_gateway.cpp` | OpenCTP TTS：登录、报单/撤单、成交与订单查询、只读核对 |
-| `project3_gateway.h` / `src/project3_gateway.cpp` | 对接 Project3 确定性撮合引擎的网关 |
+| `matching_engine_gateway.h` / `src/matching_engine_gateway.cpp` | 对接 matching_engine 确定性撮合引擎的网关 |
 | `pnl.h` / `src/pnl.cpp` | 从成交流水重建净持仓、平均成本和已实现/未实现盈亏 |
 
 ### 2.3 执行算法与恢复
@@ -129,7 +129,7 @@
 
 ```bash
 cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
-  -DOMS_BUILD_QUICKFIX=OFF -DOMS_BUILD_OPENCTP=OFF -DOMS_BUILD_PROJECT3=OFF
+  -DOMS_BUILD_QUICKFIX=OFF -DOMS_BUILD_OPENCTP=OFF -DOMS_BUILD_MATCHING_ENGINE=OFF
 cmake --build build/release -j
 ctest --test-dir build/release --output-on-failure
 ```
@@ -148,7 +148,7 @@ ctest --test-dir build/release --output-on-failure
 | --- | --- | --- |
 | `OMS_BUILD_QUICKFIX` | ON | QuickFIX 4.4 网关；要求 `${OMS_REFERENCE_ROOT}/project/quickfix` 存在 |
 | `OMS_BUILD_OPENCTP` | OFF | OpenCTP TTS 网关；要求 `${OMS_REFERENCE_ROOT}/lib/openctp` 与行情适配依赖 |
-| `OMS_BUILD_PROJECT3` | OFF | Project3 确定性撮合网关；要求 `../project3_matching_backtest` |
+| `OMS_BUILD_MATCHING_ENGINE` | OFF | matching_engine 确定性撮合网关；要求 `../matching_engine` |
 | `OMS_SANITIZER` | 空 | `address` / `undefined` / `thread` |
 | `OMS_MD_ROOT` | `../market_data_feed` | market_data_feed 行情根目录，用于 `oms_market` 与行情测试 |
 | `OMS_REFERENCE_ROOT` | `../..` | QuickFIX / OpenCTP 等外部参考源码根目录 |
@@ -208,5 +208,5 @@ ctest --test-dir build/asan --output-on-failure
 
 1. 不提交 `build/` 和完整 `evidence/` 日志；只保留可复现的汇总结果或精选样本。
 2. `OMS_BUILD_QUICKFIX` 默认依赖外部 QuickFIX 源码；独立仓库建议改为 git submodule 或把默认值改为 OFF。
-3. `OMS_BUILD_OPENCTP` / `OMS_BUILD_PROJECT3` 依赖外部 SDK/仓库，发布时在 README 中标注获取方式，不携带厂商二进制。
+3. `OMS_BUILD_OPENCTP` / `OMS_BUILD_MATCHING_ENGINE` 依赖外部 SDK/仓库，发布时在 README 中标注获取方式，不携带厂商二进制。
 4. 发布前补充 `LICENSE`、`.gitignore`、CI（至少 Release 构建 + CTest）和安全/合规说明。

@@ -1,4 +1,4 @@
-#include "oms/project3_gateway.h"
+#include "oms/matching_engine_gateway.h"
 
 #include <algorithm>
 #include <string_view>
@@ -28,7 +28,7 @@ OrderStatus convert_status(sim::OrderStatus status) {
 
 }  // namespace
 
-Project3Gateway::Project3Gateway(std::vector<Instrument> instruments) {
+MatchingEngineGateway::MatchingEngineGateway(std::vector<Instrument> instruments) {
   std::sort(instruments.begin(), instruments.end(), [](const Instrument& left, const Instrument& right) {
     return left.id < right.id;
   });
@@ -49,7 +49,7 @@ Project3Gateway::Project3Gateway(std::vector<Instrument> instruments) {
   }
 }
 
-bool Project3Gateway::connect() {
+bool MatchingEngineGateway::connect() {
   if (connected_) {
     return true;
   }
@@ -64,7 +64,7 @@ bool Project3Gateway::connect() {
   return true;
 }
 
-void Project3Gateway::disconnect() {
+void MatchingEngineGateway::disconnect() {
   if (!connected_) {
     return;
   }
@@ -78,7 +78,7 @@ void Project3Gateway::disconnect() {
   }
 }
 
-sim::NewOrder Project3Gateway::convert(const NewOrderIntent& intent, sim::OrderId numeric_id) {
+sim::NewOrder MatchingEngineGateway::convert(const NewOrderIntent& intent, sim::OrderId numeric_id) {
   sim::NewOrder command;
   command.event_time_ns = next_time_ns_++;
   command.order_id = numeric_id;
@@ -94,12 +94,12 @@ sim::NewOrder Project3Gateway::convert(const NewOrderIntent& intent, sim::OrderI
   return command;
 }
 
-bool Project3Gateway::send_new(const NewOrderIntent& intent) {
+bool MatchingEngineGateway::send_new(const NewOrderIntent& intent) {
   if (!connected_ || bindings_.contains(intent.order_id) || !instruments_.contains(intent.instrument_id)) {
     return false;
   }
   const sim::OrderId numeric_id = next_order_id_++;
-  Project3OrderBinding binding{intent.order_id, numeric_id, intent};
+  MatchingEngineOrderBinding binding{intent.order_id, numeric_id, intent};
   bindings_.emplace(intent.order_id, binding);
   order_names_.emplace(numeric_id, intent.order_id);
   BrokerOrder open;
@@ -111,7 +111,7 @@ bool Project3Gateway::send_new(const NewOrderIntent& intent) {
   return true;
 }
 
-bool Project3Gateway::send_cancel(const CancelOrderIntent& intent) {
+bool MatchingEngineGateway::send_cancel(const CancelOrderIntent& intent) {
   if (!connected_) {
     return false;
   }
@@ -132,7 +132,7 @@ bool Project3Gateway::send_cancel(const CancelOrderIntent& intent) {
   return true;
 }
 
-ExecutionReport Project3Gateway::base_report(const sim::Event& event, sim::OrderId numeric_id) const {
+ExecutionReport MatchingEngineGateway::base_report(const sim::Event& event, sim::OrderId numeric_id) const {
   ExecutionReport report;
   report.report_id = "p3-" + std::to_string(event.event_seq) + "-" + std::to_string(numeric_id);
   report.order_id = order_names_.at(numeric_id);
@@ -143,7 +143,7 @@ ExecutionReport Project3Gateway::base_report(const sim::Event& event, sim::Order
   return report;
 }
 
-void Project3Gateway::handle(const std::vector<sim::Event>& events) {
+void MatchingEngineGateway::handle(const std::vector<sim::Event>& events) {
   for (const auto& event : events) {
     if (event.type == sim::EventType::Trade) {
       const auto& trade = event.trade;
@@ -183,7 +183,7 @@ void Project3Gateway::handle(const std::vector<sim::Event>& events) {
   }
 }
 
-void Project3Gateway::emit(const ExecutionReport& report, sim::OrderId numeric_id) {
+void MatchingEngineGateway::emit(const ExecutionReport& report, sim::OrderId numeric_id) {
   if (numeric_id != 0 && order_names_.contains(numeric_id)) {
     const auto& name = order_names_.at(numeric_id);
     const auto open = open_orders_.find(name);
@@ -211,11 +211,11 @@ void Project3Gateway::emit(const ExecutionReport& report, sim::OrderId numeric_i
   }
 }
 
-void Project3Gateway::submit_external(const sim::NewOrder& order) {
+void MatchingEngineGateway::submit_external(const sim::NewOrder& order) {
   handle(book_.submit(order));
 }
 
-OpenOrderQueryResult Project3Gateway::query_open_orders() {
+OpenOrderQueryResult MatchingEngineGateway::query_open_orders() {
   OpenOrderQueryResult result;
   result.status = QueryStatus::Complete;
   for (const auto& [order_id, order] : open_orders_) {
@@ -225,8 +225,8 @@ OpenOrderQueryResult Project3Gateway::query_open_orders() {
   return result;
 }
 
-Project3GatewayState Project3Gateway::capture_state() const {
-  Project3GatewayState state;
+MatchingEngineGatewayState MatchingEngineGateway::capture_state() const {
+  MatchingEngineGatewayState state;
   state.book = book_.capture_snapshot();
   state.next_order_id = next_order_id_;
   state.next_report_id = next_report_id_;
@@ -242,7 +242,7 @@ Project3GatewayState Project3Gateway::capture_state() const {
   return state;
 }
 
-void Project3Gateway::rebuild_open_orders() {
+void MatchingEngineGateway::rebuild_open_orders() {
   open_orders_.clear();
   for (const auto& [name, instrument_id] : instruments_) {
     (void)name;
@@ -263,12 +263,12 @@ void Project3Gateway::rebuild_open_orders() {
   }
 }
 
-bool Project3Gateway::restore_state(const Project3GatewayState& state, std::string* error) {
+bool MatchingEngineGateway::restore_state(const MatchingEngineGatewayState& state, std::string* error) {
   sim::FullBook restored;
   if (!sim::FullBook::restore_snapshot(state.book, restored, error)) {
     return false;
   }
-  std::map<std::string, Project3OrderBinding, std::less<>> bindings;
+  std::map<std::string, MatchingEngineOrderBinding, std::less<>> bindings;
   std::map<sim::OrderId, std::string> names;
   for (const auto& binding : state.bindings) {
     if (binding.numeric_id == 0 || bindings.contains(binding.order_id) ||

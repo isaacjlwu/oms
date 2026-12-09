@@ -10,25 +10,25 @@
 
 namespace oms {
 
-struct Project3OrderBinding {
+struct MatchingEngineOrderBinding {
   std::string order_id;
   sim::OrderId numeric_id{0};
   NewOrderIntent intent;
-  bool operator==(const Project3OrderBinding&) const = default;
+  bool operator==(const MatchingEngineOrderBinding&) const = default;
 };
 
-struct Project3GatewayState {
+struct MatchingEngineGatewayState {
   sim::FullBookSnapshot book;
-  std::vector<Project3OrderBinding> bindings;
+  std::vector<MatchingEngineOrderBinding> bindings;
   sim::OrderId next_order_id{1};
   std::uint64_t next_report_id{0};
   sim::TimeNs next_time_ns{1};
   bool connected{false};
 };
 
-class Project3Gateway final : public TradeGateway {
+class MatchingEngineGateway final : public TradeGateway {
  public:
-  explicit Project3Gateway(std::vector<Instrument> instruments);
+  explicit MatchingEngineGateway(std::vector<Instrument> instruments);
 
   bool connect() override;
   void disconnect() override;
@@ -42,8 +42,8 @@ class Project3Gateway final : public TradeGateway {
   // previously submitted OMS orders are still delivered.
   void submit_external(const sim::NewOrder& order);
   const sim::FullBook& book() const { return book_; }
-  Project3GatewayState capture_state() const;
-  bool restore_state(const Project3GatewayState& state, std::string* error = nullptr);
+  MatchingEngineGatewayState capture_state() const;
+  bool restore_state(const MatchingEngineGatewayState& state, std::string* error = nullptr);
 
  private:
   void handle(const std::vector<sim::Event>& events);
@@ -54,7 +54,7 @@ class Project3Gateway final : public TradeGateway {
 
   sim::FullBook book_;
   std::map<std::string, sim::InstrumentId, std::less<>> instruments_;
-  std::map<std::string, Project3OrderBinding, std::less<>> bindings_;
+  std::map<std::string, MatchingEngineOrderBinding, std::less<>> bindings_;
   std::map<sim::OrderId, std::string> order_names_;
   std::map<std::string, BrokerOrder, std::less<>> open_orders_;
   ReportHandler handler_;

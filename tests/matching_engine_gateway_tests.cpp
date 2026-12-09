@@ -1,5 +1,5 @@
 #include "oms/oms.h"
-#include "oms/project3_gateway.h"
+#include "oms/matching_engine_gateway.h"
 #include "test_common.h"
 
 #include <string>
@@ -24,7 +24,7 @@ struct Fixture {
     gateway.connect();
     engine.drain_reports();
   }
-  oms::Project3Gateway gateway;
+  oms::MatchingEngineGateway gateway;
   oms::Oms engine;
 };
 
@@ -69,7 +69,7 @@ void fill_partial_cancel_and_ioc() {
 }
 
 void rejection_and_recovery() {
-  oms::Project3Gateway gateway({test_instrument()});
+  oms::MatchingEngineGateway gateway({test_instrument()});
   std::vector<oms::ExecutionReport> reports;
   gateway.set_report_handler([&](const auto& report) { reports.push_back(report); });
   CHECK(gateway.connect());
@@ -87,7 +87,7 @@ void rejection_and_recovery() {
   CHECK(reports.size() == 1 && reports[0].type == oms::ReportType::Accepted);
   const auto state = gateway.capture_state();
 
-  oms::Project3Gateway restored({test_instrument()});
+  oms::MatchingEngineGateway restored({test_instrument()});
   std::string error;
   CHECK(restored.restore_state(state, &error));
   CHECK(restored.connected());
@@ -110,5 +110,5 @@ void rejection_and_recovery() {
 int main() {
   fill_partial_cancel_and_ioc();
   rejection_and_recovery();
-  return finish("project3_gateway_tests");
+  return finish("matching_engine_gateway_tests");
 }
