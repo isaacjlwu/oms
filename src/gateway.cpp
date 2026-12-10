@@ -4,7 +4,9 @@
 
 namespace oms {
 
-SimulatedGateway::SimulatedGateway(std::uint64_t seed) : seed_(seed) {}
+SimulatedGateway::SimulatedGateway(std::uint64_t seed) : seed_(seed) {
+  open_orders_.reserve(1024);
+}
 SimulatedGateway::~SimulatedGateway() = default;
 
 bool SimulatedGateway::connect() {
@@ -89,6 +91,9 @@ OpenOrderQueryResult SimulatedGateway::query_open_orders() {
     (void)order_id;
     result.orders.push_back(order);
   }
+  std::sort(result.orders.begin(), result.orders.end(), [](const BrokerOrder& left, const BrokerOrder& right) {
+    return left.intent.order_id < right.intent.order_id;
+  });
   return result;
 }
 
@@ -155,7 +160,9 @@ bool BoundedReportQueue::push(const ExecutionReport& report) {
 
 std::size_t BoundedReportQueue::drain(const TradeGateway::ReportHandler& handler,
                                       std::size_t maximum) {
-  std::vector<ExecutionReport> batch;
+  // Reuse the batch buffer across calls so draining does not allocate every time.
+  thread_local std::vector<ExecutionReport> batch;
+  batch.clear();
   {
     std::lock_guard<std::mutex> lock(mutex_);
     const std::size_t count = maximum == 0 ? reports_.size() : std::min(maximum, reports_.size());
@@ -186,7 +193,9 @@ bool BoundedMarketQueue::push(const MarketSnapshot& market) {
 }
 
 std::size_t BoundedMarketQueue::drain(const Handler& handler, std::size_t maximum) {
-  std::vector<MarketSnapshot> batch;
+  // Reuse the batch buffer across calls so draining does not allocate every time.
+  thread_local std::vector<MarketSnapshot> batch;
+  batch.clear();
   {
     std::lock_guard<std::mutex> lock(mutex_);
     const std::size_t count = maximum == 0 ? markets_.size() : std::min(maximum, markets_.size());

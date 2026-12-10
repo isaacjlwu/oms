@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -80,7 +81,7 @@ class SimulatedGateway final : public TradeGateway {
   QueryStatus query_status_{QueryStatus::Complete};
   std::size_t external_new_count_{0};
   std::size_t external_cancel_count_{0};
-  std::map<std::string, BrokerOrder, std::less<>> open_orders_;
+  std::unordered_map<std::string, BrokerOrder> open_orders_;
   std::map<std::string, CancelOrderIntent, std::less<>> open_cancels_;
   std::vector<Scheduled> scheduled_;
   std::uint64_t next_ordinal_{0};

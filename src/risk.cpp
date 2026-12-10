@@ -6,12 +6,26 @@
 #include <cstdlib>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 namespace oms {
 namespace {
 
 __extension__ using WideInteger = __int128;
+
+// Builds the account/instrument lookup key into a reused buffer so the
+// pre-trade hot path performs no heap allocation after the first call.
+std::string_view reusable_scope_key(std::string_view account_id,
+                                    std::string_view instrument_id) {
+  thread_local std::string key;
+  key.clear();
+  key.reserve(account_id.size() + instrument_id.size() + 1);
+  key.append(account_id);
+  key.push_back('\x1f');
+  key.append(instrument_id);
+  return key;
+}
 
 RiskPlan rejected(const NewOrderCommand& command, RiskReason reason, Money notional = 0) {
   RiskPlan plan;
@@ -246,8 +260,9 @@ RiskPlan RiskEngine::check_new(const NewOrderCommand& command, const OmsState& s
     return reject(RiskReason::InvalidLot);
   }
 
-  const std::string market_id = command.market_instrument_id.empty() ? command.instrument_id
-                                                                     : command.market_instrument_id;
+  const std::string_view market_id =
+      command.market_instrument_id.empty() ? std::string_view(command.instrument_id)
+                                           : std::string_view(command.market_instrument_id);
   const auto market_it = state.markets.find(market_id);
   const bool market_required = config_.require_market || instrument->require_market;
   if (market_required && market_it == state.markets.end()) {
@@ -370,7 +385,8 @@ RiskPlan RiskEngine::check_new(const NewOrderCommand& command, const OmsState& s
     }
   }
 
-  const std::string active_key = scope_key(command.account_id, command.instrument_id);
+  const std::string_view active_key =
+      reusable_scope_key(command.account_id, command.instrument_id);
   const auto exposure_it = state.exposure.find(active_key);
   const bool has_opposite = exposure_it != state.exposure.end() &&
                             (command.side == Side::Buy ? exposure_it->second.active_sell > 0

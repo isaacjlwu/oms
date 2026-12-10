@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <memory>
+#include <unordered_set>
 
 namespace oms {
 
@@ -40,6 +41,8 @@ class Oms {
   const OmsState& state() const { return state_; }
   const Order* find_order(std::string_view order_id) const;
   std::uint64_t hash() const { return state_hash(state_); }
+  void reserve_state(std::size_t orders, std::size_t trades);
+  void set_retain_reports(bool enabled);
 
  private:
   Result submit_command(const Command& command);
@@ -67,6 +70,8 @@ class Oms {
   std::unique_ptr<Journal> journal_;
   OmsState state_;
   std::map<std::string, std::size_t, std::less<>> trade_index_;
+  bool retain_reports_{true};
+  std::unordered_set<std::uint64_t> report_id_hashes_;
   BoundedReportQueue report_queue_;
   BoundedMarketQueue market_queue_;
   std::atomic<bool> report_overflow_{false};

@@ -1,6 +1,7 @@
 #include "oms/oms.h"
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -336,10 +337,16 @@ Result Oms::apply_report(const ExecutionReport& report) {
       return result;
     }
   }
-  if (const auto existing = state_.reports.find(report.report_id); existing != state_.reports.end()) {
-    if (!same_report(existing->second, report)) {
-      return failure(ErrorCode::ReportConflict, "report id already has different content");
+  if (retain_reports_) {
+    if (const auto existing = state_.reports.find(report.report_id); existing != state_.reports.end()) {
+      if (!same_report(existing->second, report)) {
+        return failure(ErrorCode::ReportConflict, "report id already has different content");
+      }
+      Result result;
+      result.duplicate = true;
+      return result;
     }
+  } else if (!report_id_hashes_.insert(std::hash<std::string_view>{}(report.report_id)).second) {
     Result result;
     result.duplicate = true;
     return result;
@@ -434,7 +441,9 @@ Result Oms::apply_report(const ExecutionReport& report) {
   }
 
   append_journal(report);
-  state_.reports.emplace(report.report_id, report);
+  if (retain_reports_) {
+    state_.reports.emplace(report.report_id, report);
+  }
   if (report.type == ReportType::SessionConnected) {
     state_.session_connected = true;
     return {};
@@ -986,6 +995,26 @@ const Order* Oms::find_order(std::string_view order_id) const {
   return it == state_.orders.end() ? nullptr : &it->second;
 }
 
+void Oms::reserve_state(std::size_t orders, std::size_t trades) {
+  state_.outcomes.reserve(orders);
+  state_.trades.reserve(trades);
+  if (!retain_reports_) {
+    report_id_hashes_.reserve(orders * 2 + 1024);
+  }
+}
+
+void Oms::set_retain_reports(bool enabled) {
+  retain_reports_ = enabled;
+  report_id_hashes_.clear();
+  if (!enabled) {
+    report_id_hashes_.reserve(state_.reports.size() * 2 + 1024);
+    for (const auto& [report_id, report] : state_.reports) {
+      (void)report;
+      report_id_hashes_.insert(std::hash<std::string_view>{}(report_id));
+    }
+  }
+}
+
 void Oms::flush() {
   if (journal_) {
     journal_->flush();
@@ -1136,6 +1165,14 @@ void Oms::restore(const OmsState* snapshot, const std::vector<JournalRecord>& re
   state_ = snapshot == nullptr ? OmsState{} : *snapshot;
   if (snapshot == nullptr) {
     state_.account = initial;
+  }
+  report_id_hashes_.clear();
+  if (!retain_reports_) {
+    report_id_hashes_.reserve(state_.reports.size() * 2 + 1024);
+    for (const auto& [report_id, report] : state_.reports) {
+      (void)report;
+      report_id_hashes_.insert(std::hash<std::string_view>{}(report_id));
+    }
   }
   trade_index_.clear();
   for (std::size_t index = 0; index < state_.trades.size(); ++index) {

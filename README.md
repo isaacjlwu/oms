@@ -43,30 +43,128 @@
 | --- | --- |
 | `Command` | 进入 OMS 的写操作：下单、撤单、kill switch。同一 `command_id` 重复提交返回首次结果。 |
 | `Result` | 命令处理结果：`Ok`、`RiskRejected`、`CommandConflict`、`InsufficientCash`、`JournalError` 等。 |
-| `RiskPlan` | 事前风控通过后的预留计划：保证金、手续费、占用资金、平仓量。 |
+| `RiskPlan`（预留计划） | 事前风控通过后给出的资源冻结清单：保证金、手续费、占用资金；平仓单还会冻结对应持仓。 |
 | `Order` | OMS 维护的订单：原始命令、累计成交、剩余量、交易所订单号、状态和预留。 |
 | `Trade` | 成交记录：成交号、订单号、价格、数量、方向、开平。 |
 | `Position` | 按合约和 `Open / CloseToday / CloseYesterday` 分桶的持仓与冻结平仓量。 |
-| `Report` | 交易所/柜台回报：`Accepted`、`Rejected`、`Trade`、`Canceled`、`ReconcileRequired` 等。 |
+| `Report`（回报） | 交易所/柜台推送的订单与成交状态消息（FIX `ExecutionReport`、CTP `OnRtnOrder/OnRtnTrade`），包括 `Accepted`、`Rejected`、`Trade`、`Canceled`、`ReconcileRequired` 等；不是请求-响应式的“回包”。 |
 | `Journal / Snapshot` | 命令/回报日志与恢复点；启动时加载快照并重放日志尾部。 |
 | `BrokerSnapshot` | 柜台查询快照：资金、持仓、在途订单、成交，用于断线恢复与盘后对账。 |
 | `ReconcileRequired` | 请求已发出但结果未知时的显式状态；禁止自动重发，先向柜台核对。 |
 | `Kill switch` | 全局/账户/策略级禁止新命令的开关，只由 OMS 执行。 |
 | `父单 / 子单` | EMS 的切片单位：父单描述总量和算法，子单是进入 OMS 的原子订单。 |
 | `EmsStore` | EMS 的 POSIX 共享内存表：保存父单请求与进度，进程重启后恢复。 |
+| `TWAP` | 时间加权平均价格：把父单按时间均匀切片，分散成交时点、降低单点冲击。 |
+| `VWAP` | 成交量加权平均价格：按给定成交量曲线分配每片数量，使成交均价贴近市场 VWAP。 |
+| `POV` | 按市场成交量的固定参与率（`participation_ppm`）发子单，成交节奏跟随市场。 |
+| `冰山单` | 只暴露 `child_quantity` 的可见量，成交一片再补一片，隐藏父单总量。 |
+| `审计留痕` | 命令、回报、处理结果与对账差异按序落盘、可回放核对；本项目由 journal 与 Audit CSV 提供。 |
+
+### 订单状态机
+
+订单状态由 `OrderStatus` 定义，只有 OMS 写线程能推进。回报先按 `report_id` 去重，再按当前状态校验迁移是否合法。
+
+```mermaid
+stateDiagram-v2
+    [*] --> PendingNew: 风控通过并完成资金/持仓预留
+    PendingNew --> Accepted: Accepted 回报
+    PendingNew --> PartiallyFilled: Trade 回报（未全成）
+    PendingNew --> Filled: Trade 回报（累计=委托量）
+    PendingNew --> Rejected: Rejected 回报 / 网关发送失败
+    PendingNew --> PendingCancel: 撤单命令
+    PendingNew --> Canceled: Canceled 回报
+    Accepted --> PartiallyFilled: Trade 回报
+    Accepted --> Filled: Trade 回报（累计=委托量）
+    Accepted --> Canceled: Canceled 回报
+    Accepted --> PendingCancel: 撤单命令
+    PartiallyFilled --> Filled: Trade 回报（累计=委托量）
+    PartiallyFilled --> Canceled: Canceled 回报
+    PartiallyFilled --> PendingCancel: 撤单命令
+    PendingCancel --> Canceled: Canceled 回报
+    PendingCancel --> Accepted: CancelRejected（无成交）
+    PendingCancel --> PartiallyFilled: CancelRejected（已有成交）
+    PendingCancel --> Filled: 迟到成交补齐
+    Canceled --> Filled: 撤单后迟到成交补齐
+    Filled --> [*]
+    Canceled --> [*]
+    Rejected --> [*]
+```
+
+| 事件 | 处理规则 |
+| --- | --- |
+| `Accepted` | 只做 `PendingNew → Accepted`；`PartiallyFilled` / `PendingCancel` 收到视为迟到确认，不改状态；终态收到按非法迁移拒绝。 |
+| `Rejected` | 只接受未成交的 `PendingNew → Rejected`，并释放预占。 |
+| `Trade` | 允许 `PendingNew / Accepted / PartiallyFilled / PendingCancel / Canceled`；累计量必须等于本地累计加本笔，`leaves = 委托量 - 累计`，否则整笔拒绝。全成转 `Filled`（含撤单后补齐）；部分成交在 `PendingCancel` 保持原状态。 |
+| 撤单命令 | 非终态且非 `PendingCancel` 时 → `PendingCancel`；终态或重复撤单返回 `InvalidState`。 |
+| `Canceled` | 非终态 → `Canceled`，释放剩余预占。 |
+| `CancelRejected` | 只有 `PendingCancel` 可接，按累计成交量回落到 `Accepted` 或 `PartiallyFilled`。 |
+| `ReconcileRequired` | 不改变 `OrderStatus`，把订单加入 `reconcile_required` 并触发全局 kill switch；向柜台核对后用 `adopt_order` 收尾。 |
+
+补充：同一 `report_id` 内容一致返回 `duplicate`，内容不同返回 `ReportConflict`；成交按 `trade_id` 去重。撤单后的迟到成交仍会记账，但不会把已撤订单重新变成活动订单。
+
+### 订单、资金、持仓的关系
+
+三者不是三份独立账本，而是“订单驱动、资金和持仓跟随”的关系：
+
+- **订单是唯一写入口**：每次资金或持仓变化都能追溯到一条下单命令或一条成交回报，没有旁路修改。
+- **资金**：`Account.cash` 是实际权益；`buy_reserved` 是活动订单冻结的购买力，其中 `margin_reserved`（保证金）和 `fee_reserved`（手续费）是它的子账。可用资金 = `cash - buy_reserved`。
+- **持仓**：按合约和 `long_today / long_yesterday / short_today / short_yesterday` 四桶记账；每个桶的 `close_reserved` 是活动平仓单冻结的数量，防止同一笔持仓被重复平掉。
+- **订单**：各自保存预留量（`buy_reserved / margin_reserved / fee_reserved / close_reserved / turnover_reserved`），订单终结时一次性释放剩余预留。
+
+OMS 增量维护以下不变量，恢复时从订单、成交和账户状态重建：
+
+| 不变量 | 含义 |
+| --- | --- |
+| `account.buy_reserved = Σ 活动订单.buy_reserved` | 账户冻结资金等于所有未终结订单的冻结之和 |
+| `position.bucket.close_reserved = Σ 该桶活动平仓单.close_reserved` | 持仓冻结量不会被重复平仓 |
+| `order.buy_reserved = order.margin_reserved + order.fee_reserved` | 买单冻结由保证金和手续费组成 |
+| `cash` 只在成交结算时变化 | 下单只冻结不扣款；撤单/拒单只释放。恢复时用柜台快照覆盖是显式例外 |
+
+预留与释放的过程：
+
+1. 事前风控通过后输出**预留计划**（代码中的 `RiskPlan`）：这笔单占用多少名义金额、多少保证金、多少手续费；平仓单还要冻结对应持仓。
+2. OMS 按计划冻结资金和持仓，然后才写 journal、发网关。
+3. 成交时按成交量释放对应预留并落账：开仓增加持仓、扣保证金和手续费；平仓减少持仓、释放冻结。
+4. 订单进入 `Filled / Canceled / Rejected` 时释放所有剩余预留；网关直接拒单也会立即释放。
+
+### 为什么用单写者
+
+`Oms` 内部没有给订单、资金、持仓加锁，而是要求所有写操作在同一个写线程上串行执行：
+
+- 网关回调只把回报放进有界队列（`BoundedReportQueue`），由写线程统一取出应用，不在回调线程改状态；
+- 策略、EMS 只能调用 `submit()` 提交命令，监控、对账只读 `state()` 快照；
+- 风控检查、预留、journal、报单在同一线程连续完成，不会出现“两个线程都通过资金检查、叠加后超限”的竞态；
+- 命令和回报的应用顺序固定，journal 重放能得到相同的状态哈希，恢复和随机模型才能做确定性校验。
+
+代价是单核吞吐上限和队列背压；换来的是无锁热路径、稳定的 P99 尾延迟和可回放的确定性状态。
 
 ### 关键设计
 
-- **状态唯一权威**：订单、资金、持仓只能由 OMS 单写者修改；策略、EMS、风控、监控只读或提交命令。
+- **状态唯一权威**：订单、资金、持仓只能由 OMS 写线程修改（单写者），策略、EMS、风控、监控只读或提交命令；三者关系见上文“订单、资金、持仓的关系”。
 - **命令幂等**：`command_id` 是写操作唯一键，重复提交返回首次结果；回报按 `report_id` 去重，迟到确认、撤单中成交、终态冲突都有明确处理。
-- **事前风控内联**：风控在 OMS 写线程中同步执行，输出 `RiskPlan` 后才允许报单；复杂规则关闭时不会扫描历史成交。
+- **事前风控内联**：风控在 OMS 写线程中同步执行，先产出预留计划（`RiskPlan`，含保证金、手续费和占用资金），冻结成功后才允许报单；复杂规则关闭时不会扫描历史成交。
 - **预留与记账分离**：下单时冻结资金/持仓，成交后释放预留并落账；断线恢复时用柜台快照修正本地状态。
 - **日志 + 快照 + 柜台核对**：journal 记录命令和回报，snapshot 缩短恢复时间，`ReconcileRequired` 保证“不确定是否报出”的订单不会被重复提交。
-- **EMS 不越权**：EMS 只生成原子子单，不维护订单状态、不直接对接交易所；父单进度可写入共享内存并在重启后继续。
+- **EMS 不越权**：EMS 只生成原子子单，不维护订单状态、不直接对接交易所；父单进度写入共享内存，进程重启后从下一片接着执行。
 - **共享内存恢复**：`EmsStore` 使用 `shm_open + mmap(MAP_SHARED)`，每条父单一个 slot，CRC32 校验；写入先把 sequence 置 0，写完再 release 发布，避免读到半条状态。
 - **旁路不阻塞交易**：事中监控、盘后对账、审计 CSV、延迟指标都从 OMS 状态采样，不进入下单主路径。
-- **主备切换仍以对账收尾**：`FailoverGateway` 在连接/报单/查询失败时切备并重试一次，但切换后仍需 OMS 对账，不能假设失败请求一定没有到达柜台。
+- **主备切换后必须对账**：`FailoverGateway` 在主网关连接/报单/查询失败时切到备用并重试一次；但失败请求可能已经到达柜台，所以切换后先向柜台核对订单，再决定是否重发，不能直接假设没报出去。
 - **整数定点**：价格、数量、金额全部使用整数，避免浮点误差；确定性订单号与规则使恢复/回放可重复。
+
+### 盘后对账与审计
+
+对账入口是 `reconcile_with_broker(state, snapshot)`（`src/reconciliation.cpp`），只读比较本地状态与柜台 `BrokerSnapshot`，不修改任何一侧：
+
+| 维度 | 比较内容 |
+| --- | --- |
+| 资金 | `account.cash` 差额；非零记为 cash break |
+| 持仓 | 每个合约的 `long_today / long_yesterday / short_today / short_yesterday` 数量 |
+| 订单 | 本地与柜台订单集合；逐单比较累计成交量、剩余量、状态；单边缺失或重复也记为 break |
+| 成交 | 以 `trade_id`（缺省 `report_id`）为唯一键，比较订单号、合约、方向、价格、数量 |
+
+任一柜台查询项不完整时，报告直接 `complete=false / matched=false`，不会输出“对账通过”。审计侧由 `summarize_audit()` 统计命令、订单、活动订单、成交、风控拒绝、待核对订单与 kill switch，`audit_csv()` / `write_audit_csv()` 导出 `order / trade / rejected` 三类明细；底层 `journal` 按序记录命令、预留计划（`RiskPlan`）、回报和网关结果，可重放复核。
+
+边界：对账与审计目前是库函数 + CTest 覆盖（`tests/reconciliation_tests.cpp`），尚未接入 `apps/` 的定时盘后任务；对账只比较现金总额与持仓数量，不含冻结资金、`close_reserved` 和手续费明细；审计 CSV 也不包含操作员身份与审批流。
 
 ## 2. 目录与实现映射
 
@@ -107,7 +205,7 @@
 | --- | --- |
 | `intraday_risk.h` / `src/intraday_risk.cpp` | 事中监控：已实现/未实现盈亏、回撤、总/净敞口、保证金使用率；触发后 IOC 强平 + kill switch |
 | `reconciliation.h` / `src/reconciliation.cpp` | 盘后对账：资金、持仓桶、订单累计/剩余/状态、成交逐项比对；不完整快照直接判不匹配；审计摘要与 CSV 导出 |
-| `risk_control.h` / `src/risk_control.cpp` | 规则双缓冲发布、影子规则对比、O2R/O2Trade 延迟与成交额/撤单/拒单指标 |
+| `risk_control.h` / `src/risk_control.cpp` | 规则双缓冲发布、影子规则对比、订单到回报/成交延迟与成交额/撤单/拒单指标 |
 
 ### 2.5 应用与测试
 
@@ -163,18 +261,30 @@ ctest --test-dir build/asan --output-on-failure
 
 ## 4. 核心指标现状
 
-测试环境：11th Gen Intel Core i7-11800H、31 GiB、Ubuntu 24.04、GCC 14.3、Release；本机微基准，未绑核、未固定频率，数值不能直接外推到托管机房。
+测试环境：11th Gen Intel Core i7-11800H、31 GiB、Ubuntu 24.04、GCC 14.3、Release；除特别注明的多进程基准外，本机微基准未绑核、未固定频率，数值不能直接外推到托管机房。
 
 ### 4.1 延迟
 
 | 指标 | 实测 |
 | --- | --- |
-| 事前风控（`stp-index`，含自成交索引） | P50 约 0.26 μs，P99 **0.486 μs**，P999 **0.644 μs** |
-| 命令到网关确认（Memory 模式） | P50 **3.42 μs**，P99 **9.48 μs**，P999 **36.89 μs** |
+| 事前风控（`stp-index`，含自成交索引） | P50 约 **0.23 μs**，P99 **0.46 μs**，P999 **0.55 μs**（2026-12-10 去掉热路径字符串分配后复测） |
+| 本地命令处理：提交到模拟网关确认（Memory 模式） | P50 **3.42 μs**，P99 **9.48 μs**，P999 **36.89 μs** |
 | 命令到网关确认（Buffered journal） | P50 6.4 μs，P99 **34.57 μs**，P999 **61.76 μs** |
 | 命令到网关确认（Sync journal） | P50 **4.66 ms**，P99 **6.53 ms**，P999 **8.75 ms** |
 | 本地 QuickFIX 回环报单 | P50 约 66 μs，P99 **129–200 μs**，P999 **174–253 μs**，2500/2500 接受、重复外发 0 |
 | OpenCTP TTS 公网单笔 | 提交到首次回调约 **218 ms**（含公网、模拟柜台与 fsync，不作为性能指标） |
+| 三进程 synthetic T2O | P50 **4.12–4.23 μs**，P99 **10.63–10.93 μs**，P999 **21.50–21.93 μs** |
+| 三进程完整 K2O | P50 **25.35–25.81 μs**，P99 **641.56–655.97 μs**，P999 **1.004–1.011 ms** |
+
+口径说明：`命令到网关确认` 是从 `submit()` 到模拟网关 `Accepted` 回报被 OMS 应用，覆盖风控、预留、journal 和回报处理，不含网络与真实柜台。T2O/K2O 均由 `strategy_engine` 的三进程、固定规则、单在途基准测量，不在 OMS 核心内统计；上表为 2026-12-10 五次独立百万行情的范围。
+
+synthetic T2O 从用户态合成行情进入行情进程开始，只含两次 SHM、策略和 OMS 发单。完整 K2O 从 TCP 回环报文的 `SO_TIMESTAMPNS` 内核软件收包时刻开始，继续覆盖 epoll 唤醒、解码、标准化、Dispatcher 下游消费、两次 SHM、策略和 OMS `submit()` 返回；t4 使用同源 `CLOCK_REALTIME`。K2O 五轮均为 100 万订单和 100 万有效样本，错误、丢样、缺时间戳、Gap、重复及分发异常均为 0；max 为 111.02–185.33ms，未删除尾部离群值。
+
+K2O 不包含网卡硬件时间戳、跨机 PTP、真实柜台或交易所链路，不能写成 wire-to-order 或 O2R。QuickFIX 回环是本机 `127.0.0.1` 上的真实 FIX 会话，包含编码、TCP、会话和回报映射，用于验证协议链路，不代表生产网络延迟。完整链路和逐轮 JSON 见 strategy_engine 的 README。
+
+风控和 Memory 模式都在单进程内，不写文件，也没有跨线程锁竞争；P99/P999 的抬升主要来自内存分配（偶尔触发 `brk/mmap`）、map 查找、缓存未命中、时钟和中断开销。Sync 模式的毫秒级延迟来自每条日志 `fsync`，Buffered 模式则来自每 64 条批量写文件。
+
+风控热路径的账户/合约查找键改为线程本地复用缓冲，并用 `string_view` 做异质查找，单笔检查不再分配字符串；回报和行情队列的 `drain` 也复用批次缓冲。OMS 状态容器本身仍是 `std::map`，新订单/命令插入仍会分配节点，这部分属于后续池化或 flat map 改造范围。
 
 ### 4.2 正确性与恢复
 
@@ -188,7 +298,7 @@ ctest --test-dir build/asan --output-on-failure
 
 ### 4.3 尚未覆盖的指标
 
-- 真实柜台 O2R/O2Trade、P99/P999 长尾：当前只有本地回环与 TTS 公网单笔，不能作为生产延迟。
+- 真实柜台往返、订单到成交延迟与 P99/P999 长尾：当前只有本地回环与 TTS 公网单笔，不能作为生产延迟。
 - TPS、系统可用性、RTO：未做压测/故障切换时长统计。
 - 滑点、成交率、撤单率、废单率：只有模拟场景计数，没有真实流动性样本。
 - 期权希腊字母、组合保证金、跨品种集中度：未实现。
