@@ -31,6 +31,7 @@ class TradeGateway {
   virtual bool connected() const = 0;
   virtual bool send_new(const NewOrderIntent& intent) = 0;
   virtual bool send_cancel(const CancelOrderIntent& intent) = 0;
+  virtual bool on_market(const MarketSnapshot& /*market*/) { return true; }
   virtual OpenOrderQueryResult query_open_orders() = 0;
   virtual void set_report_handler(ReportHandler handler) = 0;
 };

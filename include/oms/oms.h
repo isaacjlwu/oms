@@ -30,6 +30,7 @@ class Oms {
   bool enqueue_market(const MarketSnapshot& market);
   std::size_t drain_reports(std::size_t maximum = 0);
   std::size_t drain_markets(std::size_t maximum = 0);
+  Result take_deferred_error();
 
   void restore(const OmsState* snapshot, const std::vector<JournalRecord>& records,
                bool reconcile = true);
@@ -65,10 +66,12 @@ class Oms {
   TradeGateway& gateway_;
   std::unique_ptr<Journal> journal_;
   OmsState state_;
+  std::map<std::string, std::size_t, std::less<>> trade_index_;
   BoundedReportQueue report_queue_;
   BoundedMarketQueue market_queue_;
   std::atomic<bool> report_overflow_{false};
   std::atomic<bool> market_overflow_{false};
+  Result deferred_error_{};
   bool recovering_{false};
 };
 

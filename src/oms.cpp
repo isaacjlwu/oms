@@ -324,16 +324,16 @@ Result Oms::apply_report(const ExecutionReport& report) {
     return failure(ErrorCode::InvalidReport, "report id and type are required");
   }
   if (report.type == ReportType::Trade && !report.trade_id.empty()) {
-    for (const Trade& trade : state_.trades) {
-      if (trade.trade_id == report.trade_id) {
-        if (trade.order_id != report.order_id || trade.quantity != report.last_quantity ||
-            trade.price != report.last_price) {
-          return failure(ErrorCode::ReportConflict, "trade id already has different content");
-        }
-        Result result;
-        result.duplicate = true;
-        return result;
+    const auto existing = trade_index_.find(report.trade_id);
+    if (existing != trade_index_.end()) {
+      const Trade& trade = state_.trades[existing->second];
+      if (trade.order_id != report.order_id || trade.quantity != report.last_quantity ||
+          trade.price != report.last_price) {
+        return failure(ErrorCode::ReportConflict, "trade id already has different content");
       }
+      Result result;
+      result.duplicate = true;
+      return result;
     }
   }
   if (const auto existing = state_.reports.find(report.report_id); existing != state_.reports.end()) {
@@ -508,6 +508,7 @@ Result Oms::apply_report(const ExecutionReport& report) {
                                     report.trade_id.empty() ? report.report_id : report.trade_id,
                                     stored.command.offset, stored.command.owner_id,
                                     stored.command.account_id, stored.command.strategy_id});
+      trade_index_.emplace(state_.trades.back().trade_id, state_.trades.size() - 1);
       if (stored.cumulative_quantity == stored.command.quantity) {
         if (!after_cancel) {
           release_reservation(stored);
@@ -702,9 +703,17 @@ bool Oms::enqueue_market(const MarketSnapshot& market) {
 
 std::size_t Oms::drain_reports(std::size_t maximum) {
   if (report_overflow_.exchange(false, std::memory_order_acq_rel)) {
-    lock("global", "", "execution report queue overflow", 0);
+    deferred_error_ = failure(ErrorCode::QueueFull, "execution report queue overflow");
+    lock("global", "", deferred_error_.detail, 0);
   }
-  return report_queue_.drain([this](const ExecutionReport& report) { (void)apply(report); }, maximum);
+  return report_queue_.drain(
+      [this](const ExecutionReport& report) {
+        const Result result = apply(report);
+        if (!result.ok()) {
+          deferred_error_ = result;
+        }
+      },
+      maximum);
 }
 
 Result Oms::apply(const MarketSnapshot& market) {
@@ -729,9 +738,24 @@ Result Oms::apply(const MarketSnapshot& market) {
 
 std::size_t Oms::drain_markets(std::size_t maximum) {
   if (market_overflow_.exchange(false, std::memory_order_acq_rel)) {
-    lock("global", "", "market queue overflow", 0);
+    deferred_error_ = failure(ErrorCode::QueueFull, "market queue overflow");
+    lock("global", "", deferred_error_.detail, 0);
   }
-  return market_queue_.drain([this](const MarketSnapshot& market) { (void)apply(market); }, maximum);
+  const std::size_t drained = market_queue_.drain(
+      [this](const MarketSnapshot& market) {
+        const Result result = apply(market);
+        if (!result.ok()) {
+          deferred_error_ = result;
+        }
+      },
+      maximum);
+  return drained;
+}
+
+Result Oms::take_deferred_error() {
+  Result result;
+  std::swap(result, deferred_error_);
+  return result;
 }
 
 Result Oms::set_kill_switch(std::string scope, std::string key, bool enabled, std::string reason,
@@ -877,10 +901,7 @@ Result Oms::apply_snapshot(const BrokerSnapshot& snapshot) {
       lock("global", "", "snapshot trade references an unknown order", trade.timestamp_ns);
       return failure(ErrorCode::SnapshotConflict, "snapshot trade references an unknown order");
     }
-    const bool already_applied = std::any_of(state_.trades.begin(), state_.trades.end(),
-                                             [&](const Trade& existing) {
-                                               return existing.trade_id == identity;
-                                             });
+    const bool already_applied = trade_index_.contains(identity);
     if (already_applied) {
       continue;
     }
@@ -1115,6 +1136,13 @@ void Oms::restore(const OmsState* snapshot, const std::vector<JournalRecord>& re
   state_ = snapshot == nullptr ? OmsState{} : *snapshot;
   if (snapshot == nullptr) {
     state_.account = initial;
+  }
+  trade_index_.clear();
+  for (std::size_t index = 0; index < state_.trades.size(); ++index) {
+    const Trade& trade = state_.trades[index];
+    if (trade.trade_id.empty() || !trade_index_.emplace(trade.trade_id, index).second) {
+      throw std::runtime_error("snapshot contains an empty or duplicate trade id");
+    }
   }
   (void)report_queue_.drain([](const ExecutionReport&) {});
   (void)market_queue_.drain([](const MarketSnapshot&) {});

@@ -68,6 +68,36 @@ void fill_partial_cancel_and_ioc() {
   CHECK(fixture.engine.state().trades.back().price == 102);
 }
 
+void market_snapshot_drives_ioc_liquidity() {
+  Fixture fixture;
+  CHECK(fixture.engine.submit(new_command()).ok());
+  fixture.engine.drain_reports();
+
+  oms::MarketSnapshot market;
+  market.instrument_id = "IF.TEST";
+  market.last_price = 100;
+  market.bid_price = 99;
+  market.ask_price = 100;
+  market.bid_quantity = 4;
+  market.ask_quantity = 4;
+  market.exchange_time_ns = 2000;
+  market.receive_time_ns = 2001;
+  CHECK(fixture.gateway.on_market(market));
+  fixture.engine.drain_reports();
+  const auto* order = fixture.engine.find_order("o1");
+  CHECK(order != nullptr && order->cumulative_quantity == 4);
+  CHECK(order->status == oms::OrderStatus::PartiallyFilled);
+
+  market.ask_quantity = 6;
+  market.exchange_time_ns = 2002;
+  market.receive_time_ns = 2003;
+  CHECK(fixture.gateway.on_market(market));
+  fixture.engine.drain_reports();
+  CHECK(fixture.engine.find_order("o1")->status == oms::OrderStatus::Filled);
+  CHECK(fixture.engine.state().trades.size() == 2);
+  CHECK(fixture.gateway.query_open_orders().empty());
+}
+
 void rejection_and_recovery() {
   oms::MatchingEngineGateway gateway({test_instrument()});
   std::vector<oms::ExecutionReport> reports;
@@ -109,6 +139,7 @@ void rejection_and_recovery() {
 
 int main() {
   fill_partial_cancel_and_ioc();
+  market_snapshot_drives_ioc_liquidity();
   rejection_and_recovery();
   return finish("matching_engine_gateway_tests");
 }

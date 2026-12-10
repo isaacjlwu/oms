@@ -4,6 +4,7 @@
 #include "sim/full_book.h"
 
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -21,6 +22,7 @@ struct MatchingEngineGatewayState {
   sim::FullBookSnapshot book;
   std::vector<MatchingEngineOrderBinding> bindings;
   sim::OrderId next_order_id{1};
+  sim::OrderId next_external_order_id{std::numeric_limits<sim::OrderId>::max()};
   std::uint64_t next_report_id{0};
   sim::TimeNs next_time_ns{1};
   bool connected{false};
@@ -35,6 +37,7 @@ class MatchingEngineGateway final : public TradeGateway {
   bool connected() const override { return connected_; }
   bool send_new(const NewOrderIntent& intent) override;
   bool send_cancel(const CancelOrderIntent& intent) override;
+  bool on_market(const MarketSnapshot& market) override;
   OpenOrderQueryResult query_open_orders() override;
   void set_report_handler(ReportHandler handler) override { handler_ = std::move(handler); }
 
@@ -59,6 +62,7 @@ class MatchingEngineGateway final : public TradeGateway {
   std::map<std::string, BrokerOrder, std::less<>> open_orders_;
   ReportHandler handler_;
   sim::OrderId next_order_id_{1};
+  sim::OrderId next_external_order_id_{std::numeric_limits<sim::OrderId>::max()};
   std::uint64_t next_report_id_{0};
   sim::TimeNs next_time_ns_{1};
   bool connected_{false};

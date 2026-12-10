@@ -1,6 +1,7 @@
 #include "oms/matching_engine_gateway.h"
 
 #include <algorithm>
+#include <limits>
 #include <string_view>
 
 namespace oms {
@@ -213,6 +214,43 @@ void MatchingEngineGateway::emit(const ExecutionReport& report, sim::OrderId num
 
 void MatchingEngineGateway::submit_external(const sim::NewOrder& order) {
   handle(book_.submit(order));
+  if (order.event_time_ns >= next_time_ns_ &&
+      order.event_time_ns < std::numeric_limits<sim::TimeNs>::max()) {
+    next_time_ns_ = order.event_time_ns + 1;
+  }
+}
+
+bool MatchingEngineGateway::on_market(const MarketSnapshot& market) {
+  if (!connected_ || !instruments_.contains(market.instrument_id)) {
+    return false;
+  }
+  const sim::TimeNs event_time = std::max(market.exchange_time_ns, market.receive_time_ns);
+  if (event_time <= 0 || event_time == std::numeric_limits<sim::TimeNs>::max()) {
+    return false;
+  }
+  const sim::InstrumentId instrument = instruments_.at(market.instrument_id);
+  const auto provide_liquidity = [&](sim::Side side, sim::Price price, sim::Quantity quantity) {
+    if (price <= 0 || quantity <= 0 || next_external_order_id_ == 0) {
+      return;
+    }
+    sim::NewOrder external;
+    external.event_time_ns = event_time;
+    external.order_id = next_external_order_id_--;
+    external.instrument_id = instrument;
+    external.owner_id = stable_id("external-liquidity");
+    external.strategy_id = stable_id("external-liquidity");
+    external.side = side;
+    external.type = sim::OrderType::Limit;
+    external.tif = sim::TimeInForce::IOC;
+    external.price = price;
+    external.quantity = quantity;
+    submit_external(external);
+  };
+  // A marketable external sell can fill our resting bids; an external buy can
+  // fill our resting offers. IOC prevents synthetic liquidity from accumulating.
+  provide_liquidity(sim::Side::Sell, market.ask_price, market.ask_quantity);
+  provide_liquidity(sim::Side::Buy, market.bid_price, market.bid_quantity);
+  return true;
 }
 
 OpenOrderQueryResult MatchingEngineGateway::query_open_orders() {
@@ -229,6 +267,7 @@ MatchingEngineGatewayState MatchingEngineGateway::capture_state() const {
   MatchingEngineGatewayState state;
   state.book = book_.capture_snapshot();
   state.next_order_id = next_order_id_;
+  state.next_external_order_id = next_external_order_id_;
   state.next_report_id = next_report_id_;
   state.next_time_ns = next_time_ns_;
   state.connected = connected_;
@@ -283,6 +322,7 @@ bool MatchingEngineGateway::restore_state(const MatchingEngineGatewayState& stat
   bindings_ = std::move(bindings);
   order_names_ = std::move(names);
   next_order_id_ = state.next_order_id;
+  next_external_order_id_ = state.next_external_order_id;
   next_report_id_ = state.next_report_id;
   next_time_ns_ = state.next_time_ns;
   connected_ = state.connected;
