@@ -11,6 +11,8 @@ endif()
 
 option(OMS_BUILD_QUICKFIX "Build the QuickFIX 4.4 gateway" ON)
 option(OMS_BUILD_OPENCTP "Build the OpenCTP TTS gateway" OFF)
+option(OMS_BUILD_LIVE_PROCESSES "Build live SHM strategy/risk processes without requiring OpenCTP"
+       ${OMS_BUILD_OPENCTP})
 option(OMS_BUILD_MATCHING_ENGINE "Build the matching_engine deterministic matching gateway" OFF)
 set(OMS_SANITIZER "" CACHE STRING "Sanitizer: address, undefined, or thread")
 set(OMS_REFERENCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." CACHE PATH "quant-resume-prep reference root")
@@ -69,6 +71,23 @@ target_include_directories(oms_market PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OMS_MD_ROOT}/include")
 target_link_libraries(oms_market PUBLIC Threads::Threads)
 oms_warnings(oms_market)
+
+add_library(oms_live_common STATIC src/live_pipeline.cpp)
+target_include_directories(oms_live_common PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include" "${OMS_MD_ROOT}/include")
+target_link_libraries(oms_live_common PUBLIC Threads::Threads)
+oms_warnings(oms_live_common)
+oms_test(live_pipeline_tests tests/live_pipeline_tests.cpp oms_live_common)
+
+if(OMS_BUILD_LIVE_PROCESSES OR OMS_BUILD_OPENCTP)
+  add_executable(live_strategy apps/live_strategy.cpp)
+  target_link_libraries(live_strategy PRIVATE oms_live_common)
+  oms_warnings(live_strategy)
+
+  add_executable(live_risk apps/live_risk.cpp)
+  target_link_libraries(live_risk PRIVATE oms_live_common)
+  oms_warnings(live_risk)
+endif()
 
 oms_test(core_tests tests/core_tests.cpp oms_core)
 oms_test(ems_tests tests/ems_tests.cpp oms_core)
@@ -162,6 +181,11 @@ if(OMS_BUILD_OPENCTP)
   oms_warnings(oms_openctp)
   oms_test(openctp_gateway_tests tests/openctp_gateway_tests.cpp oms_openctp)
   quantcore_openctp_stage_runtime(openctp_gateway_tests OpenCTP::TTSTrader)
+
+  add_executable(live_order_manager apps/live_order_manager.cpp)
+  target_link_libraries(live_order_manager PRIVATE oms_openctp oms_live_common)
+  oms_warnings(live_order_manager)
+  quantcore_openctp_stage_runtime(live_order_manager OpenCTP::TTSTrader)
 
   # Reuse market_data_feed's verified market adapter without modifying market_data_feed or WonderTrader.
   set(OMS_WT_ROOT "${OMS_REFERENCE_ROOT}/project/wondertrader/src")

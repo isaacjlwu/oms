@@ -980,6 +980,15 @@ class OpenCtpGateway::Impl final : public CThostFtdcTraderSpi {
     return found == orders_.end() ? 0 : found->second.first_callback_ns;
   }
 
+  std::optional<BrokerBinding> order_binding(const std::string& order_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = orders_.find(order_id);
+    if (found == orders_.end()) return std::nullopt;
+    BrokerBinding binding = found->second.intent.binding;
+    binding.order_sys_id = found->second.order_sys_id;
+    return binding;
+  }
+
   std::optional<OpenCtpOrderQuery> query_order_status(const std::string& order_id) {
     CThostFtdcQryOrderField order_request{};
     int order_request_id = 0;
@@ -1690,6 +1699,9 @@ std::size_t OpenCtpGateway::external_new_count() const { return impl_->external_
 std::size_t OpenCtpGateway::external_cancel_count() const { return impl_->external_cancel_count(); }
 TimeNs OpenCtpGateway::first_order_callback_ns(const std::string& order_id) const {
   return impl_->first_order_callback_ns(order_id);
+}
+std::optional<BrokerBinding> OpenCtpGateway::order_binding(const std::string& order_id) const {
+  return impl_->order_binding(order_id);
 }
 std::optional<OpenCtpOrderQuery> OpenCtpGateway::query_order_status(const std::string& order_id) {
   return impl_->query_order_status(order_id);

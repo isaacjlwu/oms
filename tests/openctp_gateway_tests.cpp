@@ -269,6 +269,7 @@ void test_disconnected_gateway() {
   CHECK(gateway.query_open_orders().empty());
   CHECK(!gateway.query_snapshot().complete());
   CHECK(!gateway.query_order_status("o1").has_value());
+  CHECK(!gateway.order_binding("o1").has_value());
   gateway.disconnect();
   gateway.disconnect();
 }

@@ -14,3 +14,8 @@ _deps/
 *.dylib
 *.exe
 evidence/*.log
+*.log
+*.pcap
+__pycache__/
+*.pyc
+config/*.ini

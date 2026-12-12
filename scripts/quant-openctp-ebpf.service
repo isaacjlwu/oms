@@ -1,0 +1,22 @@
+[Unit]
+Description=OpenCTP eBPF TickToOrder collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+Environment=EBPF_BUILD_DIR=/opt/quant-openctp
+Environment=OPENCTP_AUTOSELECT=0
+Environment=OPENCTP_CAPTURE_ANY_FRONT=1
+Environment=OPENCTP_COLLECTOR_CPU=0
+Environment=OPENCTP_TD_FRONT=tcp://trading.openctp.cn:30001
+EnvironmentFile=-/etc/quant-openctp/ebpf-daemon.env
+ExecStart=/usr/bin/python3 /opt/quant-openctp/scripts/openctp_ebpf_daemon.py --script /opt/quant-openctp/scripts/start_openctp_ebpf.sh --environment sim --config /etc/quant-openctp/openctp_sim.ini --log-dir /var/log/quant-openctp --retention-hours 12
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+SyslogIdentifier=quant-openctp-ebpf
+
+[Install]
+WantedBy=multi-user.target

@@ -71,6 +71,7 @@ class OpenCtpGateway final : public TradeGateway {
   std::size_t external_new_count() const;
   std::size_t external_cancel_count() const;
   TimeNs first_order_callback_ns(const std::string& order_id) const;
+  std::optional<BrokerBinding> order_binding(const std::string& order_id) const;
   std::optional<OpenCtpOrderQuery> query_order_status(const std::string& order_id);
   std::string last_error() const;
 

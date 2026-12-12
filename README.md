@@ -177,6 +177,8 @@ OMS 增量维护以下不变量，恢复时从订单、成交和账户状态重�
 | `include/oms/journal.h` | 命令/回报日志、快照读写、恢复与回放接口 |
 | `include/oms/gateway.h` | `TradeGateway` 契约与确定性模拟网关 |
 | `CMakeLists.txt` | `oms_core`、`oms_market`、可选 `oms_fix` / `oms_openctp` / `oms_matching_engine`、应用与测试 |
+| `eBPF_utils/` | TC ingress/egress、`tcp_sendmsg` kprobe、CTP解析、SHM关联与T2O分位数统计 |
+| `scripts/` | OpenCTP业务启动、环境选择、eBPF常驻服务、小时切片与12小时日志保留 |
 
 ### 2.2 执行与状态 `include/oms`, `src`
 
@@ -216,7 +218,8 @@ OMS 增量维护以下不变量，恢复时从订单、成交和账户状态重�
 | `apps/scenario.cpp` | 端到端场景：下单、成交、撤单、风控拒绝、恢复、对账 |
 | `apps/market_view.cpp` / `apps/market_consumer.cpp` | market_data_feed 行情 mmap journal 的只读视图与消费入口 |
 | `apps/openctp_live.cpp` | OpenCTP TTS 实盘/模拟接入与只读核对 |
-| `tests/*.cpp` | 15 个 CTest：状态机、风控、EMS、EMS 恢复、事中监控、对账、账户级风控、主备、规则热更新、行情、日志、恢复、随机模型、场景、FIX |
+| `apps/live_strategy.cpp` / `live_risk.cpp` / `live_order_manager.cpp` | 基于POSIX SHM的OpenCTP多进程交易链路，支持忙轮询与独立CPU运行 |
+| `tests/*.cpp` | 16 个 CTest：状态机、风控、EMS、恢复、对账、主备、行情、日志、随机模型、FIX、OpenCTP及实时流水线 |
 | `evidence/` | 基准、CTest、ASan/UBSan/TSan、OpenCTP 联调日志；发布时可裁剪 |
 
 ## 3. 构建与测试
@@ -246,10 +249,20 @@ ctest --test-dir build/release --output-on-failure
 | --- | --- | --- |
 | `OMS_BUILD_QUICKFIX` | ON | QuickFIX 4.4 网关；要求 `${OMS_REFERENCE_ROOT}/project/quickfix` 存在 |
 | `OMS_BUILD_OPENCTP` | OFF | OpenCTP TTS 网关；要求 `${OMS_REFERENCE_ROOT}/lib/openctp` 与行情适配依赖 |
+| `OMS_BUILD_LIVE_PROCESSES` | 随OpenCTP | 构建SHM策略/风控进程；开启OpenCTP时也构建OMS进程 |
 | `OMS_BUILD_MATCHING_ENGINE` | OFF | matching_engine 确定性撮合网关；要求 `../matching_engine` |
 | `OMS_SANITIZER` | 空 | `address` / `undefined` / `thread` |
 | `OMS_MD_ROOT` | `../market_data_feed` | market_data_feed 行情根目录，用于 `oms_market` 与行情测试 |
 | `OMS_REFERENCE_ROOT` | `../..` | QuickFIX / OpenCTP 等外部参考源码根目录 |
+
+真实OpenCTP配置不从仓库分发账号或密码。首次运行时复制示例并填写自己的模拟账号：
+
+```bash
+cp config/openctp_sim.ini.example config/openctp_sim.ini
+# 7x24环境对应 config/openctp_7x24.ini.example
+```
+
+`config/*.ini`、PCAP和日志均被忽略；`ctp_env.config`与`openctp_env.config`仅记录公开环境地址。
 
 Sanitizer 示例：
 
@@ -286,19 +299,38 @@ K2O 不包含网卡硬件时间戳、跨机 PTP、真实柜台或交易所链路
 
 风控热路径的账户/合约查找键改为线程本地复用缓冲，并用 `string_view` 做异质查找，单笔检查不再分配字符串；回报和行情队列的 `drain` 也复用批次缓冲。OMS 状态容器本身仍是 `std::map`，新订单/命令插入仍会分配节点，这部分属于后续池化或 flat map 改造范围。
 
-### 4.2 正确性与恢复
+### 4.2 OpenCTP真实链路T2O（eBPF）
+
+2026-12-12使用真实OpenCTP模拟柜台完成两轮各1000笔测试。T2O统一定义为：**触发行情首个TCP分段的TC ingress时刻 → 对应`OrderRef`订单报文的TC egress时刻**，使用`CLOCK_MONOTONIC`。终点不是交易所收到或成交回报，也不包含TC之后的qdisc、驱动和硬件发送，不宣称硬件last-bit时间戳。
+
+四个业务进程采用忙轮询和不同物理核：MD CPU2、策略CPU4、风控CPU6、OMS CPU9；collector用户态与日志守护固定CPU0。行情按六个标量字段精确关联，订单按`OrderRef`精确关联；每轮1000/1000订单及`tcp_sendmsg`匹配，`dropped/unmatched/invalid_latency/observer_overrun`均为0，未删除最大值。
+
+| 指标 | 第一轮（1000笔） | 第二轮（1000笔） |
+| --- | ---: | ---: |
+| P50 | **233.330 μs** | **404.496 μs** |
+| P90 | **342.550 μs** | **901.563 μs** |
+| P99 | **488.309 μs** | **1.985 ms** |
+| P99.9 | **850.263 μs** | **3.482 ms** |
+| 平均值 | **254.312 μs** | **527.676 μs** |
+| 最大值 | **3.014 ms** | **5.049 ms** |
+
+两轮结果同时保留，第一轮的488.309μs P99不作为稳定保证。忙轮询使两段SHM等待保持在几十微秒以内，但第二轮长尾主要转移到TC ingress→MD回调、OMS读取风控前和SDK发送路径；进程级`taskset`也会让MD/OMS主线程与SDK线程共享同一逻辑CPU，不能消除其CFS调度。第一轮3.014ms最大值中`send_new`整段占2.876ms；第二轮5.049ms最大值中`risk_published→send_enter`占2.819ms、TC ingress→MD回调占1.156ms，说明剩余瓶颈不是单一的SHM或TC前网络排队。
+
+常驻采集由`scripts/quant-openctp-ebpf.service`和`openctp_ebpf_daemon.py`提供：systemd开机自启、异常重启、按自然小时写入`/var/log/quant-openctp/t2o-YYYYMMDD-HH.log`并保留最近12小时。常驻模式按网卡和MD/TD端口采集，避免OpenCTP DNS轮询导致漏包。
+
+### 4.3 正确性与恢复
 
 | 项目 | 结果 |
 | --- | --- |
-| Release CTest（含 QuickFIX） | **15/15 通过**，约 9.7 s |
+| Release CTest（含 QuickFIX、OpenCTP与实时流水线） | **16/16 通过** |
 | 随机模型 | 每轮 100 万命令、2 轮、3,727,560 项检查、0 失败，双轮状态哈希一致 |
 | 订单状态机 | 非法迁移接受数 0；重复/迟到/乱序回报均按预期处理 |
 | 恢复 | 快照 + journal 尾部重放后状态哈希一致；`ReconcileRequired` 路径覆盖 |
 | EMS 共享内存 | 冰山单/ TWAP 部分进度恢复后继续切片；容量满提交返回 `JournalError` 且不残留父单 |
 
-### 4.3 尚未覆盖的指标
+### 4.4 尚未覆盖的指标
 
-- 真实柜台往返、订单到成交延迟与 P99/P999 长尾：当前只有本地回环与 TTS 公网单笔，不能作为生产延迟。
+- 真实柜台订单到成交/回报延迟、有线网络硬件last-bit与生产环境P99/P999：当前真实T2O止于本方TC egress，不是柜台确认或生产有线链路指标。
 - TPS、系统可用性、RTO：未做压测/故障切换时长统计。
 - 滑点、成交率、撤单率、废单率：只有模拟场景计数，没有真实流动性样本。
 - 期权希腊字母、组合保证金、跨品种集中度：未实现。
@@ -314,7 +346,7 @@ K2O 不包含网卡硬件时间戳、跨机 PTP、真实柜台或交易所链路
 
 ## 6. 作为独立开源仓库发布
 
-本目录可以独立发布，保留 `include/`、`src/`、`apps/`、`tests/`、`CMakeLists.txt`、`README.md`、`design.md` 即可。建议：
+本目录可以独立发布，保留 `include/`、`src/`、`apps/`、`tests/`、`eBPF_utils/`、`scripts/`、`config/*.example`、`CMakeLists.txt`、`README.md`、`design.md`。建议：
 
 1. 不提交 `build/` 和完整 `evidence/` 日志；只保留可复现的汇总结果或精选样本。
 2. `OMS_BUILD_QUICKFIX` 默认依赖外部 QuickFIX 源码；独立仓库建议改为 git submodule 或把默认值改为 OFF。
